@@ -149,28 +149,25 @@ runs:
         $buildFilePath = "v8\v8\build\config\compiler\BUILD.gn"
         $fileContentRaw = Get-Content -Path $buildFilePath -Raw
         $fileContent = $fileContentRaw -replace "`r`n", "`n"
-        $expectedLine = '    cflags_cc += [ "/clang:-fconstexpr-steps=5000000" ]'
-        $anchorLine = 'if (is_win && is_clang) {'
-        if ($fileContent.Contains($expectedLine)) {
+        # Anchor the flag to the C++ flags initializer in config("compiler").
+        $pattern = '(?m)^config\("compiler"\)\s*\{[^{}]*?^[ \t]+cflags_cc\s*=\s*\[\][ \t]*$'
+        $anchors = [regex]::Matches($fileContent, $pattern)
+        if ($anchors.Count -ne 1) {
+          Write-Error "Critical: Expected one cflags_cc initializer in the compiler config in compiler/BUILD.gn, found $($anchors.Count)."
+          exit 1
+        }
+        $anchor = $anchors[0].Value
+        $expectedBlock = @(
+          $anchor
+          '  if (is_win && is_clang && is_debug) {'
+          '    cflags_cc += [ "/clang:-fconstexpr-steps=5000000" ]'
+          '  }'
+        ) -join "`n"
+        if ($fileContent.Contains($expectedBlock)) {
           Write-Output "Success: Clang constexpr step budget patch is already present in compiler/BUILD.gn."
           exit 0
         }
-        $anchorIndex = $fileContent.IndexOf($anchorLine)
-        if ($anchorIndex -lt 0) {
-          Write-Error "Critical: Could not find the expected 'if (is_win && is_clang)' block in compiler/BUILD.gn. The source code may have changed."
-          exit 1
-        }
-        $insertLines = @(
-          'if (is_win && is_clang) {'
-          '  if (is_debug) {'
-          '    cflags_cc += [ "/clang:-fconstexpr-steps=5000000" ]'
-          '  }'
-        )
-        $insertBlock = $insertLines -join "`n"
-        $newContent =
-          $fileContent.Substring(0, $anchorIndex) +
-          $insertBlock +
-          $fileContent.Substring($anchorIndex + $anchorLine.Length)
+        $newContent = $fileContent.Replace($anchor, $expectedBlock)
         if ($newContent -eq $fileContent) {
           Write-Error "Critical: Failed to apply the Clang constexpr step budget patch to compiler/BUILD.gn."
           exit 1
@@ -178,7 +175,7 @@ runs:
         Set-Content -Path $buildFilePath -Value $newContent -NoNewline
         $verifyContentRaw = Get-Content -Path $buildFilePath -Raw
         $verifyContent = $verifyContentRaw -replace "`r`n", "`n"
-        if ($verifyContent.Contains($expectedLine)) {
+        if ($verifyContent.Contains($expectedBlock)) {
           Write-Output "Success: Applied Clang constexpr step budget patch to compiler/BUILD.gn."
         } else {
           Write-Error "Critical: Verification failed after applying the Clang constexpr step budget patch."
